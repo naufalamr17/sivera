@@ -40,8 +40,8 @@ it('revokes existing target sessions after an administrator resets the password'
         'email' => $user->email,
         'role' => $user->role,
         'is_active' => true,
-        'password' => 'admin-reset-password-123',
-        'password_confirmation' => 'admin-reset-password-123',
+        'password' => 'reset123',
+        'password_confirmation' => 'reset123',
     ])->assertSessionHasNoErrors();
 
     session()->flush();
@@ -54,7 +54,7 @@ it('lets admins and viewers change only their own password', function (string $r
     $user = User::factory()->create(['role' => $role]);
     $other = User::factory()->create();
     $otherHash = $other->password;
-    $newPassword = 'new-safe-password-123';
+    $newPassword = 'newpass8';
 
     $this->actingAs($user)->get(route('password.edit'))->assertOk()
         ->assertSee('Current password')->assertSee('name="password_confirmation"', false);
@@ -104,7 +104,7 @@ it('rejects invalid password changes without changing or flashing secrets', func
 })->with([
     'missing current password' => [['current_password' => ''], 'current_password'],
     'wrong current password' => [['current_password' => 'wrong-password'], 'current_password'],
-    'too short' => [['password' => 'short', 'password_confirmation' => 'short'], 'password'],
+    'too short' => [['password' => 'short12', 'password_confirmation' => 'short12'], 'password'],
     'confirmation mismatch' => [['password_confirmation' => 'different-password'], 'password'],
     'missing new password' => [['password' => ''], 'password'],
     'bcrypt byte limit' => [['password' => str_repeat('é', 40), 'password_confirmation' => str_repeat('é', 40)], 'password'],

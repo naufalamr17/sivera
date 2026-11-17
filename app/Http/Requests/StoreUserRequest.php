@@ -28,7 +28,7 @@ class StoreUserRequest extends FormRequest
             'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($this->route('user')?->id)],
             'role' => ['required', Rule::in(['admin', 'viewer'])],
             'is_active' => ['required', 'boolean'],
-            'password' => [$this->route('user') ? 'nullable' : 'required', 'string', 'min:12', 'confirmed'],
+            'password' => [$this->route('user') ? 'nullable' : 'required', 'string', 'min:8', 'confirmed'],
         ];
     }
 }

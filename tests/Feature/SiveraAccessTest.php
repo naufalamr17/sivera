@@ -52,8 +52,8 @@ it('lets admins manage users but prevents self deactivation', function () {
         'email' => 'viewer@example.test',
         'role' => 'viewer',
         'is_active' => '1',
-        'password' => 'test-password-123',
-        'password_confirmation' => 'test-password-123',
+        'password' => 'test1234',
+        'password_confirmation' => 'test1234',
     ])->assertRedirect(route('users.index'));
 
     expect(User::query()->where('email', 'viewer@example.test')->firstOrFail()->role)->toBe('viewer');
@@ -68,6 +68,29 @@ it('lets admins manage users but prevents self deactivation', function () {
     expect($admin->fresh()->role)->toBe('admin')
         ->and($admin->fresh()->is_active)->toBeTrue();
 });
+
+it('rejects seven-character passwords when admins create or update users', function (string $action) {
+    $admin = User::factory()->admin()->create();
+    $user = User::factory()->create();
+    $hash = $user->password;
+    $payload = [
+        'name' => 'Viewer SIVERA',
+        'email' => 'short-password@example.test',
+        'role' => 'viewer',
+        'is_active' => '1',
+        'password' => 'short12',
+        'password_confirmation' => 'short12',
+    ];
+
+    $this->actingAs($admin);
+    $response = $action === 'create'
+        ? $this->post(route('users.store'), $payload)
+        : $this->put(route('users.update', $user), $payload);
+
+    $response->assertSessionHasErrors('password');
+    $this->assertDatabaseMissing('users', ['email' => $payload['email']]);
+    expect($user->fresh()->password)->toBe($hash);
+})->with(['create', 'update']);
 
 it('rotates credentials with a grace period and revokes them', function () {
     $admin = User::factory()->admin()->create();

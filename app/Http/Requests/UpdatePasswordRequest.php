@@ -26,7 +26,7 @@ class UpdatePasswordRequest extends FormRequest
         return [
             'current_password' => ['required', 'string', 'current_password'],
             'password' => [
-                'required', 'string', 'min:12', 'max:255', 'confirmed', 'different:current_password',
+                'required', 'string', 'min:8', 'max:255', 'confirmed', 'different:current_password',
                 function (string $attribute, mixed $value, Closure $fail): void {
                     if (is_string($value) && config('hashing.driver') === 'bcrypt' && strlen($value) > 72) {
                         $fail('The new password must not exceed 72 bytes.');

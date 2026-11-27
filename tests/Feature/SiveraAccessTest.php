@@ -108,9 +108,11 @@ it('rotates credentials with a grace period and revokes them', function () {
 it('authenticates existing active users and exposes a minimal health response', function () {
     $viewer = User::factory()->create();
     $this->get('/health')->assertExactJson(['status' => 'ok']);
+    $this->get(route('login'))->assertOk()->assertSee('Loading SIVERA');
     $this->post(route('login.store'), ['email' => $viewer->email, 'password' => 'password'])
         ->assertRedirect(route('dashboard'));
-    $this->get(route('dashboard'))->assertOk();
+    $this->get(route('dashboard'))->assertOk()->assertSee('Loading SIVERA');
+    $this->get(route('applications.index'))->assertOk()->assertSee('Loading SIVERA');
 });
 
 it('rejects insecure production requests', function () {

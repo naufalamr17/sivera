@@ -8,10 +8,17 @@ const script = readFileSync(new URL("../../public/theme.js", import.meta.url), "
 function loadTheme(stored = null, blocked = false) {
     const root = { dataset: {} };
     let click;
+    let load;
     runInNewContext(script, {
         document: {
             documentElement: root,
             addEventListener: (event, handler) => { click = handler; },
+        },
+        window: {
+            addEventListener: (event, handler) => {
+                assert.equal(event, "load");
+                load = handler;
+            },
         },
         localStorage: {
             getItem: () => {
@@ -27,10 +34,18 @@ function loadTheme(stored = null, blocked = false) {
     });
     return {
         root,
+        finishLoading: () => load(),
         stored: () => stored,
         click: (toggle = true) => click({ target: { closest: () => toggle ? {} : null } }),
     };
 }
+
+test("the initial loading screen disappears when the page finishes loading", () => {
+    const page = loadTheme(null, true);
+    assert.equal(page.root.dataset.pageLoading, "true");
+    page.finishLoading();
+    assert.equal(page.root.dataset.pageLoading, undefined);
+});
 
 test("theme defaults to Cyberpunk and restores only valid saved preferences", () => {
     for (const stored of [null, "invalid", "system", "dark"]) {

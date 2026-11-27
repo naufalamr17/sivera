@@ -8,6 +8,10 @@
         /* Storage can be disabled. */
     }
     root.dataset.theme = theme;
+    root.dataset.pageLoading = "true";
+    window.addEventListener("load", () => {
+        delete root.dataset.pageLoading;
+    }, { once: true });
 
     document.addEventListener("click", (event) => {
         if (!event.target.closest("[data-theme-toggle]")) return;

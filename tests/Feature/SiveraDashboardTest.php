@@ -35,6 +35,25 @@ it('preserves single date filters when only one boundary is supplied', function 
     [['to' => '2026-10-25'], '2026-10-25'],
 ]);
 
+it('lists registered applications and refreshes their monitoring status independently of the date filter', function () {
+    $disabled = Application::factory()->create(['name' => 'Workforce', 'environment' => 'staging', 'is_active' => false]);
+    $active = Application::factory()->create(['name' => 'Finance']);
+    $filters = ['from' => '2026-10-25'];
+    $tiles = [
+        ['name' => 'Finance', 'environment' => 'production', 'is_active' => true, 'url' => route('applications.show', $active)],
+        ['name' => 'Workforce', 'environment' => 'staging', 'is_active' => false, 'url' => route('applications.show', $disabled)],
+    ];
+
+    $this->actingAs(User::factory()->create())->get(route('dashboard', $filters))
+        ->assertViewHas('summary', fn (array $summary): bool => $summary['application_tiles'] === $tiles);
+
+    $disabled->update(['is_active' => true]);
+    $tiles[1]['is_active'] = true;
+
+    $this->getJson(route('dashboard.live-summary', $filters))
+        ->assertOk()->assertJsonPath('application_tiles', $tiles);
+});
+
 it('filters counts charts and rankings by receipt date rather than lifetime issue totals', function () {
     config()->set('sivera.timezone', 'Asia/Jakarta');
     $app = Application::factory()->create(['name' => 'Sasehat']);

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
+import { Tabs } from "radix-ui";
 import {
     Activity,
     ArrowUpRight,
@@ -607,15 +608,6 @@ function Dashboard({ config }) {
     const [data, setData] = useState(config.summary);
     const [connected, setConnected] = useState(true);
     const [updatedAt, setUpdatedAt] = useState(new Date());
-    const [from, setFrom] = useState(config.summary.from);
-    const [to, setTo] = useState(config.summary.to);
-    const issuePageUrl = (page) => {
-        const url = new URL(config.dashboard);
-        url.searchParams.set("from", data.from);
-        url.searchParams.set("to", data.to);
-        url.searchParams.set("issues_page", page);
-        return url.toString();
-    };
     useEffect(() => {
         let stopped = false;
         let timer;
@@ -663,6 +655,90 @@ function Dashboard({ config }) {
         config.summary.latest_pagination.current_page,
     ]);
 
+    return (
+        <Tabs.Root defaultValue="overview">
+            <div className="dashboard-head">
+                <div>
+                    <h1>Dashboard</h1>
+                    <p>Understand what broke, where, and how often.</p>
+                </div>
+                <a className="button" href={config.issues}>
+                    Explore issues
+                    <ArrowUpRight size={14} />
+                </a>
+            </div>
+            <Tabs.List className="dashboard-tabs" aria-label="Dashboard views">
+                <Tabs.Trigger value="overview">Overview</Tabs.Trigger>
+                <Tabs.Trigger value="applications">Applications</Tabs.Trigger>
+            </Tabs.List>
+            <DashboardOverview config={config} data={data} />
+            <Tabs.Content value="applications" className="dashboard-tab-panel">
+                <Card className="dashboard-applications">
+                    <SectionTitle
+                        title="Applications"
+                        description="Monitoring status for registered applications"
+                    >
+                        <a className="text-link" href={config.applications}>
+                            All applications
+                        </a>
+                    </SectionTitle>
+                    {data.application_tiles.length ? (
+                        <ul className="application-grid">
+                            {data.application_tiles.map((app) => (
+                                <li key={app.url}>
+                                    <a className="application-tile" href={app.url}>
+                                        <div className="application-tile-heading">
+                                            <Layers size={16} aria-hidden="true" />
+                                            <ArrowUpRight size={14} aria-hidden="true" />
+                                        </div>
+                                        <div>
+                                            <strong>{app.name}</strong>
+                                            <small>{app.environment}</small>
+                                        </div>
+                                        <span className={app.is_active ? "badge enabled" : "badge"}>
+                                            {app.is_active ? "Active" : "Disabled"}
+                                        </span>
+                                    </a>
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <Empty>No applications registered yet.</Empty>
+                    )}
+                </Card>
+            </Tabs.Content>
+            <div className="dashboard-footer">
+                <span>
+                    {connected ? (
+                        <RefreshCw size={12} />
+                    ) : (
+                        <WifiOff size={12} />
+                    )}
+                    {connected
+                        ? "Updated " +
+                          clockLabel(updatedAt, data.timezone) +
+                          " · Every " +
+                          config.pollSeconds +
+                          "s"
+                        : "Connection lost. Showing last received data."}
+                </span>
+                <span>Status and severity reflect current values.</span>
+            </div>
+        </Tabs.Root>
+    );
+}
+
+function DashboardOverview({ config, data }) {
+    const [from, setFrom] = useState(config.summary.from);
+    const [to, setTo] = useState(config.summary.to);
+    const issuePageUrl = (page) => {
+        const url = new URL(config.dashboard);
+        url.searchParams.set("from", data.from);
+        url.searchParams.set("to", data.to);
+        url.searchParams.set("issues_page", page);
+        return url.toString();
+    };
+
     const maxActivity = Math.max(
         1,
         ...data.activity.map((bucket) => bucket.count),
@@ -702,17 +778,7 @@ function Dashboard({ config }) {
         },
     ];
     return (
-        <>
-            <div className="dashboard-head">
-                <div>
-                    <h1>Overview</h1>
-                    <p>Understand what broke, where, and how often.</p>
-                </div>
-                <a className="button" href={config.issues}>
-                    Explore issues
-                    <ArrowUpRight size={14} />
-                </a>
-            </div>
+        <Tabs.Content value="overview" className="dashboard-tab-panel">
             <div className="dashboard-toolbar">
                 <form
                     method="GET"
@@ -1135,24 +1201,7 @@ function Dashboard({ config }) {
                     </div>
                 </nav>
             </Card>
-            <div className="dashboard-footer">
-                <span>
-                    {connected ? (
-                        <RefreshCw size={12} />
-                    ) : (
-                        <WifiOff size={12} />
-                    )}
-                    {connected
-                        ? "Updated " +
-                          clockLabel(updatedAt, data.timezone) +
-                          " · Every " +
-                          config.pollSeconds +
-                          "s"
-                        : "Connection lost. Showing last received data."}
-                </span>
-                <span>Status and severity reflect current values.</span>
-            </div>
-        </>
+        </Tabs.Content>
     );
 }
 

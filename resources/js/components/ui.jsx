@@ -106,14 +106,14 @@ export function SheetContent({ children, className, ...props }) {
             <SheetPrimitive.Content
                 data-slot="sheet-content"
                 className={cn(
-                    "fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r bg-background p-4 shadow-lg",
+                    "fixed inset-y-0 left-0 z-50 flex w-72 max-w-full flex-col overflow-y-auto border-r bg-background p-4 shadow-lg",
                     className,
                 )}
                 {...props}
             >
                 {children}
                 <SheetPrimitive.Close
-                    className="absolute right-3 top-3 rounded-md p-2 hover:bg-accent"
+                    className="absolute right-4 top-3 grid size-11 place-items-center rounded-md hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                     aria-label="Close navigation"
                 >
                     <X className="size-4" />

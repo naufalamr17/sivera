@@ -6,7 +6,7 @@
 @else
 <p>An error event was received.</p>
 @endif
-<p>{{ $alert->created_at->timezone(config('sivera.timezone'))->format('Y-m-d H:i:s') }} &middot; {{ config('sivera.timezone') }}</p>
+<p>{{ $alertTime }} &middot; {{ config('sivera.timezone') }}</p>
 <h2 style="font-size:18px">{{ $alert->issue->application->name }} &middot; {{ $alert->issue->exception_class }}</h2>
 <p>{{ mb_substr($alert->issue->message, 0, 200) }}</p>
 <p>Severity: {{ $alert->issue->severity }} &middot; Status: {{ $alert->type === 'status_changed' ? $alert->status : $alert->issue->status }}</p>

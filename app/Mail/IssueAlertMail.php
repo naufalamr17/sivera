@@ -3,6 +3,7 @@
 namespace App\Mail;
 
 use App\Models\IssueAlert;
+use App\Services\Sivera\DisplayTime;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
@@ -25,6 +26,15 @@ class IssueAlertMail extends Mailable
 
     public function content(): Content
     {
-        return new Content(view: 'mail.issue-alert', text: 'mail.issue-alert-text');
+        $createdAt = $this->alert->created_at;
+        if ($this->alert->type === 'event') {
+            $createdAt = app(DisplayTime::class)->fromDatabase($createdAt);
+        }
+
+        return new Content(
+            view: 'mail.issue-alert',
+            text: 'mail.issue-alert-text',
+            with: ['alertTime' => $createdAt->timezone(config('sivera.timezone'))->format('Y-m-d H:i:s')],
+        );
     }
 }

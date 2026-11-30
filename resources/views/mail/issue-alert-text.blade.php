@@ -4,7 +4,7 @@ Status changed from {{ $alert->from_status }} to {{ $alert->status }}.
 @else
 An error event was received.
 @endif
-{{ $alert->created_at->timezone(config('sivera.timezone'))->format('Y-m-d H:i:s') }} - {{ config('sivera.timezone') }}
+{{ $alertTime }} - {{ config('sivera.timezone') }}
 
 {{ $alert->issue->application->name }} - {{ $alert->issue->exception_class }}
 {{ mb_substr($alert->issue->message, 0, 200) }}

@@ -1,8 +1,10 @@
 <?php
 
+use App\Mail\IssueAlertMail;
 use App\Models\AuditLog;
 use App\Models\EventReceipt;
 use App\Models\Issue;
+use App\Models\IssueAlert;
 use App\Models\User;
 use App\Services\Sivera\DisplayTime;
 use Carbon\CarbonImmutable;
@@ -32,6 +34,15 @@ it('distinguishes application UTC timestamps from database WIB wall time without
         ->and($clock->format(null))->toBe('—')
         ->and($application->format('H:i:s'))->toBe('07:31:05')
         ->and($database->format('H:i:s'))->toBe('14:31:05');
+});
+
+it('shows the Jakarta receipt time in both versions of the new error email', function () {
+    $alert = IssueAlert::factory()->make(['type' => 'event', 'created_at' => '2026-11-27 22:07:31']);
+
+    $mail = new IssueAlertMail($alert);
+
+    $mail->assertSeeInHtml('2026-11-27 22:07:31');
+    $mail->assertSeeInText('2026-11-27 22:07:31 - Asia/Jakarta');
 });
 
 it('corrects only the observed legacy reporter shifts corroborated by the event ULID', function (string $value, string $eventId, string $expected) {

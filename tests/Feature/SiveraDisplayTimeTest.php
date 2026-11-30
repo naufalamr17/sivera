@@ -36,14 +36,17 @@ it('distinguishes application UTC timestamps from database WIB wall time without
         ->and($database->format('H:i:s'))->toBe('14:31:05');
 });
 
-it('shows the Jakarta receipt time in both versions of the new error email', function () {
-    $alert = IssueAlert::factory()->make(['type' => 'event', 'created_at' => '2026-11-27 22:07:31']);
+it('shows the database Jakarta time in both versions of the issue alert email', function (string $timestamp, array $attributes) {
+    $alert = IssueAlert::factory()->make(['created_at' => $timestamp, ...$attributes]);
 
     $mail = new IssueAlertMail($alert);
 
-    $mail->assertSeeInHtml('2026-11-27 22:07:31');
-    $mail->assertSeeInText('2026-11-27 22:07:31 - Asia/Jakarta');
-});
+    $mail->assertSeeInHtml($timestamp);
+    $mail->assertSeeInText($timestamp.' - Asia/Jakarta');
+})->with([
+    'error event' => ['2026-11-27 22:07:31', ['type' => 'event']],
+    'status change' => ['2026-11-30 10:12:16', ['type' => 'status_changed', 'from_status' => 'NEW', 'status' => 'IGNORED']],
+]);
 
 it('corrects only the observed legacy reporter shifts corroborated by the event ULID', function (string $value, string $eventId, string $expected) {
     expect(app(DisplayTime::class)->format($value, eventId: $eventId))->toBe($expected);

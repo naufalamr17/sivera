@@ -26,10 +26,7 @@ class IssueAlertMail extends Mailable
 
     public function content(): Content
     {
-        $createdAt = $this->alert->created_at;
-        if ($this->alert->type === 'event') {
-            $createdAt = app(DisplayTime::class)->fromDatabase($createdAt);
-        }
+        $createdAt = app(DisplayTime::class)->fromDatabase($this->alert->created_at);
 
         return new Content(
             view: 'mail.issue-alert',

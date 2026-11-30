@@ -35,19 +35,28 @@ it('preserves single date filters when only one boundary is supplied', function 
     [['to' => '2026-10-25'], '2026-10-25'],
 ]);
 
-it('lists registered applications and refreshes their monitoring status independently of the date filter', function () {
+it('refreshes monitoring status and open issue counts per application independently of the date filter', function () {
     $disabled = Application::factory()->create(['name' => 'Workforce', 'environment' => 'staging', 'is_active' => false]);
     $active = Application::factory()->create(['name' => 'Finance']);
+    $new = Issue::factory()->for($active)->create(['status' => 'NEW', 'occurrence_count' => 20]);
+    $investigating = Issue::factory()->for($active)->create(['status' => 'INVESTIGATING']);
+    $closed = Issue::factory()->for($disabled)->create(['status' => 'RESOLVED']);
+    Issue::factory()->for($disabled)->create(['status' => 'IGNORED']);
     $filters = ['from' => '2026-10-25'];
     $tiles = [
-        ['name' => 'Finance', 'environment' => 'production', 'is_active' => true, 'url' => route('applications.show', $active)],
-        ['name' => 'Workforce', 'environment' => 'staging', 'is_active' => false, 'url' => route('applications.show', $disabled)],
+        ['name' => 'Finance', 'environment' => 'production', 'is_active' => true, 'open_issues_count' => 2, 'url' => route('applications.show', $active)],
+        ['name' => 'Workforce', 'environment' => 'staging', 'is_active' => false, 'open_issues_count' => 0, 'url' => route('applications.show', $disabled)],
     ];
 
     $this->actingAs(User::factory()->create())->get(route('dashboard', $filters))
         ->assertViewHas('summary', fn (array $summary): bool => $summary['application_tiles'] === $tiles);
 
     $disabled->update(['is_active' => true]);
+    $new->update(['status' => 'RESOLVED']);
+    $investigating->update(['status' => 'IGNORED']);
+    $closed->update(['status' => 'REOPENED']);
+    $tiles[0]['open_issues_count'] = 0;
+    $tiles[1]['open_issues_count'] = 1;
     $tiles[1]['is_active'] = true;
 
     $this->getJson(route('dashboard.live-summary', $filters))

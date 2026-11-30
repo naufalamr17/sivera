@@ -250,7 +250,7 @@
 .application-tile-heading { display: flex; justify-content: space-between; width: 100%; color: var(--muted-foreground); }
 .application-tile strong { display: block; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .application-tile small { display: block; margin-top: 2px; font-size: 11px; color: var(--muted-foreground); overflow-wrap: anywhere; }
-.application-tile .badge { margin-top: auto; }
+.application-tile-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
 .application-tile .badge::before {
     content: "";
     display: inline-block;

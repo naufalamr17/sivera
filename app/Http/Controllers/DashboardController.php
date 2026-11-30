@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\DashboardRequest;
 use App\Models\Application;
+use App\Models\Issue;
 use App\Services\Sivera\IssueAnalytics;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -31,12 +32,14 @@ class DashboardController extends Controller
         abort_if(CarbonImmutable::parse($from)->diffInDays($to) > 365, 422, 'Choose a range of at most 366 days.');
 
         $summary = $analytics->summary($from, $to, (int) ($filters['issues_page'] ?? 1));
-        $summary['application_tiles'] = Application::query()->orderBy('name')->orderBy('id')
-            ->get(['name', 'slug', 'environment', 'is_active'])
+        $summary['application_tiles'] = Application::query()->select(['name', 'slug', 'environment', 'is_active'])
+            ->withCount(['issues as open_issues_count' => fn ($query) => $query->whereNotIn('status', Issue::CLOSED_STATUSES)])
+            ->orderBy('name')->orderBy('id')->get()
             ->map(fn (Application $application): array => [
                 'name' => $application->name,
                 'environment' => $application->environment,
                 'is_active' => $application->is_active,
+                'open_issues_count' => (int) $application->open_issues_count,
                 'url' => route('applications.show', $application),
             ])->all();
 

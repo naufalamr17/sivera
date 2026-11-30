@@ -695,9 +695,16 @@ function Dashboard({ config }) {
                                             <strong>{app.name}</strong>
                                             <small>{app.environment}</small>
                                         </div>
-                                        <span className={app.is_active ? "badge enabled" : "badge"}>
-                                            {app.is_active ? "Active" : "Disabled"}
-                                        </span>
+                                        <div className="application-tile-badges">
+                                            <span className={app.is_active ? "badge enabled" : "badge"}>
+                                                {app.is_active ? "Active" : "Disabled"}
+                                            </span>
+                                            {app.open_issues_count > 0 && (
+                                                <span className="badge severity-warning">
+                                                    {formatCount(app.open_issues_count)} open {app.open_issues_count === 1 ? "issue" : "issues"}
+                                                </span>
+                                            )}
+                                        </div>
                                     </a>
                                 </li>
                             ))}

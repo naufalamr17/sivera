@@ -8,7 +8,6 @@ use App\Models\Application;
 use App\Models\AuditLog;
 use App\Models\Issue;
 use App\Models\IssueAlert;
-use App\Models\IssueComment;
 use App\Models\IssueStatusHistory;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -55,49 +54,41 @@ class IssueController extends Controller
         ]);
     }
 
-    public function status(UpdateIssueRequest $request, Issue $issue): RedirectResponse
+    public function update(UpdateIssueRequest $request, Issue $issue): RedirectResponse
     {
-        $status = $request->validated('status');
-        $previous = $issue->status;
+        DB::transaction(function () use ($request, $issue): void {
+            $issue = Issue::query()->lockForUpdate()->findOrFail($issue->id);
+            $previous = $issue->status;
+            $issue->status = $request->validated('status') ?? $previous;
+            $issue->severity = $request->validated('severity') ?? $issue->severity;
 
-        if ($previous !== $status) {
-            DB::transaction(function () use ($request, $issue, $previous, $status): void {
-                $issue->update([
-                    'status' => $status,
-                    strtolower($status).'_at' => now(),
-                ]);
+            if ($issue->isDirty('status')) {
+                $issue->setAttribute(strtolower($issue->status).'_at', now());
+            }
+            $issue->save();
+
+            if ($issue->wasChanged('status')) {
                 $history = IssueStatusHistory::create([
                     'issue_id' => $issue->id,
                     'from_status' => $previous,
-                    'to_status' => $status,
+                    'to_status' => $issue->status,
                     'changed_by' => $request->user()->id,
                 ]);
                 $this->audit($request, 'issue.status_changed', $issue);
-                IssueAlert::create(['issue_id' => $issue->id, 'status_history_id' => $history->id, 'type' => 'status_changed', 'from_status' => $previous, 'status' => $status]);
-            });
-        }
+                IssueAlert::create(['issue_id' => $issue->id, 'status_history_id' => $history->id, 'type' => 'status_changed', 'from_status' => $previous, 'status' => $issue->status]);
+            }
+            if ($issue->wasChanged('severity')) {
+                $this->audit($request, 'issue.severity_changed', $issue);
+            }
 
-        return back()->with('status', 'Issue status updated.');
-    }
+            $issue->comments()->create([
+                'user_id' => $request->user()->id,
+                'comment' => $request->validated('comment'),
+            ]);
+            $this->audit($request, 'issue.comment_added', $issue);
+        });
 
-    public function severity(UpdateIssueRequest $request, Issue $issue): RedirectResponse
-    {
-        $issue->update(['severity' => $request->validated('severity')]);
-        $this->audit($request, 'issue.severity_changed', $issue);
-
-        return back()->with('status', 'Severity updated.');
-    }
-
-    public function comment(UpdateIssueRequest $request, Issue $issue): RedirectResponse
-    {
-        IssueComment::create([
-            'issue_id' => $issue->id,
-            'user_id' => $request->user()->id,
-            'comment' => $request->validated('comment'),
-        ]);
-        $this->audit($request, 'issue.comment_added', $issue);
-
-        return back()->with('status', 'Comment added.');
+        return to_route('issues.show', $issue)->with('status', 'Issue updated.');
     }
 
     private function audit(Request $request, string $action, Issue $issue): void

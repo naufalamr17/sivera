@@ -95,8 +95,8 @@ it('emails status changes including closed statuses and preserves the activity s
     $admin = User::factory()->admin()->create();
     $viewer = User::factory()->create();
     $issue = Issue::factory()->create(['status' => 'NEW']);
-    $this->actingAs($admin)->post(route('issues.status', $issue), ['status' => $status])->assertRedirect();
-    $this->post(route('issues.status', $issue), ['status' => $status])->assertRedirect();
+    $this->actingAs($admin)->patch(route('issues.update', $issue), ['status' => $status, 'comment' => 'Reviewed the issue.'])->assertRedirect();
+    $this->patch(route('issues.update', $issue), ['status' => $status, 'comment' => 'Added follow-up details.'])->assertRedirect();
     expect(DB::table('jobs')->count())->toBe(1);
     $issue->update(['status' => 'INVESTIGATING']);
     (new SendIssueAlertEmailJob(IssueAlert::first()->id))->handle();

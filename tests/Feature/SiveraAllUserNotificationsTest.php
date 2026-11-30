@@ -29,8 +29,8 @@ it('notifies all users of status changes including resolved and ignored and queu
     $admin = User::factory()->admin()->create();
     $viewer = User::factory()->create();
     $issue = Issue::factory()->create(['status' => 'NEW']);
-    $this->actingAs($admin)->post(route('issues.status', $issue), ['status' => $status])->assertRedirect();
-    $this->post(route('issues.status', $issue), ['status' => $status])->assertRedirect();
+    $this->actingAs($admin)->post(route('issues.status', $issue), ['status' => $status, 'comment' => 'Reviewed the issue.'])->assertRedirect();
+    $this->post(route('issues.status', $issue), ['status' => $status, 'comment' => 'Added follow-up details.'])->assertRedirect();
     expect(IssueAlert::count())->toBe(1)->and(IssueAlert::first()->from_status)->toBe('NEW');
     foreach ([$admin, $viewer] as $user) {
         $this->actingAs($user)->getJson(route('notifications.feed'))->assertOk()

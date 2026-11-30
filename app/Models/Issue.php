@@ -13,6 +13,10 @@ class Issue extends Model
 {
     public const CLOSED_STATUSES = ['RESOLVED', 'IGNORED'];
 
+    public const MANUAL_STATUSES = ['ACKNOWLEDGED', 'INVESTIGATING', 'RESOLVED', 'IGNORED', 'REOPENED'];
+
+    public const SEVERITIES = ['INFO', 'WARNING', 'ERROR', 'CRITICAL'];
+
     use HasFactory;
 
     public function getRouteKeyName(): string

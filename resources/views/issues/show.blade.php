@@ -10,9 +10,32 @@
 </section>
 @can('admin')
 <section class="panel"><div class="panel-head"><div><span class="eyebrow">RESPONSE</span><h2>Manage issue</h2></div></div>
-<form method="POST" action="{{ route('issues.status', $issue) }}" class="inline-form">@csrf<label>Status<select name="status">@foreach(['ACKNOWLEDGED','INVESTIGATING','RESOLVED','IGNORED','REOPENED'] as $value)<option value="{{ $value }}" @selected($issue->status === $value)>{{ $value }}</option>@endforeach</select></label><button class="button" type="submit">Update status</button></form>
-<form method="POST" action="{{ route('issues.severity', $issue) }}" class="inline-form">@csrf<label>Severity<select name="severity">@foreach(['INFO','WARNING','ERROR','CRITICAL'] as $value)<option value="{{ $value }}" @selected($issue->severity === $value)>{{ $value }}</option>@endforeach</select></label><button class="button" type="submit">Update severity</button></form>
-<form method="POST" action="{{ route('issues.comments', $issue) }}" class="stack">@csrf<label>Comment<textarea name="comment" rows="3" required maxlength="5000" placeholder="Add investigation context..."></textarea></label><div><button class="button primary" type="submit">Add comment</button></div></form>
+<form method="POST" action="{{ route('issues.update', $issue) }}" class="stack">
+    @csrf
+    @method('PATCH')
+    <label>Status
+        <select name="status">
+            <option value="">{{ $issue->status }} (current)</option>
+            @foreach($issue::MANUAL_STATUSES as $status)
+                @continue($status === $issue->status)
+                <option value="{{ $status }}" @selected(old('status') === $status)>{{ $status }}</option>
+            @endforeach
+        </select>
+    </label>
+    <label>Severity
+        <select name="severity">
+            <option value="">{{ $issue->severity }} (current)</option>
+            @foreach($issue::SEVERITIES as $severity)
+                @continue($severity === $issue->severity)
+                <option value="{{ $severity }}" @selected(old('severity') === $severity)>{{ $severity }}</option>
+            @endforeach
+        </select>
+    </label>
+    <label>Comment (required)
+        <textarea name="comment" rows="3" required maxlength="5000" placeholder="Add investigation context..." oninput="this.setCustomValidity(this.value.trim() ? '' : 'Enter a comment.')">{{ is_string(old('comment')) ? old('comment') : '' }}</textarea>
+    </label>
+    <div><button class="button primary" type="submit">Update issue</button></div>
+</form>
 </section>
 @endcan
 </div>

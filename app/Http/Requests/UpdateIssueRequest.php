@@ -2,8 +2,10 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Issue;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class UpdateIssueRequest extends FormRequest
 {
@@ -22,11 +24,15 @@ class UpdateIssueRequest extends FormRequest
      */
     public function rules(): array
     {
+        $status = Rule::in(Issue::MANUAL_STATUSES);
+        $severity = Rule::in(Issue::SEVERITIES);
+
         return [
+            'comment' => ['required', 'string', 'max:5000'],
             ...match ($this->route()?->getName()) {
-                'issues.status' => ['status' => ['required', 'in:ACKNOWLEDGED,INVESTIGATING,RESOLVED,IGNORED,REOPENED']],
-                'issues.severity' => ['severity' => ['required', 'in:INFO,WARNING,ERROR,CRITICAL']],
-                'issues.comments' => ['comment' => ['required', 'string', 'max:5000']],
+                'issues.update' => ['status' => ['nullable', $status], 'severity' => ['nullable', $severity]],
+                'issues.status' => ['status' => ['required', $status]],
+                'issues.severity' => ['severity' => ['required', $severity]],
                 default => [],
             },
         ];

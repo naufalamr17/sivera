@@ -42,9 +42,10 @@ Route::middleware(['auth', 'auth.session', EnsureActiveUser::class])->group(func
         Route::post('/applications/{application}/credentials', [ApplicationCredentialController::class, 'store'])->name('credentials.store');
         Route::post('/applications/{application}/credentials/rotate', [ApplicationCredentialController::class, 'rotate'])->name('credentials.rotate');
         Route::post('/applications/{application}/credentials/{credential}/revoke', [ApplicationCredentialController::class, 'revoke'])->name('credentials.revoke');
-        Route::post('/issues/{issue}/status', [IssueController::class, 'status'])->name('issues.status');
-        Route::post('/issues/{issue}/severity', [IssueController::class, 'severity'])->name('issues.severity');
-        Route::post('/issues/{issue}/comments', [IssueController::class, 'comment'])->name('issues.comments');
+        Route::patch('/issues/{issue}', [IssueController::class, 'update'])->name('issues.update');
+        Route::post('/issues/{issue}/status', [IssueController::class, 'update'])->name('issues.status');
+        Route::post('/issues/{issue}/severity', [IssueController::class, 'update'])->name('issues.severity');
+        Route::post('/issues/{issue}/comments', [IssueController::class, 'update'])->name('issues.comments');
         Route::get('/users', [UserController::class, 'index'])->name('users.index');
         Route::get('/users/create', [UserController::class, 'create'])->name('users.create');
         Route::post('/users', [UserController::class, 'store'])->name('users.store');

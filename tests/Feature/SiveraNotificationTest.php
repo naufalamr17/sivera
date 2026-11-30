@@ -126,8 +126,8 @@ it('keeps severity and status changes independent of email delivery', function (
     Mail::fake();
     NotificationRule::factory()->create();
     $issue = Issue::factory()->create(['severity' => 'ERROR', 'status' => 'RESOLVED']);
-    $this->actingAs(User::factory()->admin()->create())->post(route('issues.severity', $issue), ['severity' => 'CRITICAL'])->assertRedirect();
-    $this->post(route('issues.status', $issue), ['status' => 'REOPENED'])->assertRedirect();
+    $this->actingAs(User::factory()->admin()->create())->post(route('issues.severity', $issue), ['severity' => 'CRITICAL', 'comment' => 'Escalating severity.'])->assertRedirect();
+    $this->post(route('issues.status', $issue), ['status' => 'REOPENED', 'comment' => 'Problem recurred.'])->assertRedirect();
     expect($issue->fresh()->status)->toBe('REOPENED')->and(NotificationLog::count())->toBe(0);
     Mail::assertNothingSent();
 });

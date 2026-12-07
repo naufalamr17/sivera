@@ -2,15 +2,19 @@
 @section('title', 'Notifications')
 @section('heading', 'Notifications')
 @section('content')
-<div class="page-head"><div><h2>Alert rules</h2><p>Send important alerts by email or Qontak WhatsApp, with a cooldown per issue.</p></div><a class="button primary" href="{{ route('notifications.create') }}">+ Add rule</a></div>
-<section class="panel"><div class="table-scroll"><table><thead><tr><th>RULE</th><th>TRIGGER</th><th>CHANNEL</th><th>TARGET</th><th>COOLDOWN</th><th>STATUS</th><th></th></tr></thead><tbody>
-@forelse($rules as $rule)
-<tr><td><strong>{{ $rule->name }}</strong><small>{{ $rule->severity ?: 'All severities' }}</small></td><td>{{ str_replace('_', ' ', strtoupper($rule->trigger)) }}</td><td>{{ strtoupper($rule->channel) }}</td><td>{{ $rule->target }}</td><td>{{ $rule->cooldown_minutes }} minutes</td><td><span @class(['badge', 'enabled' => $rule->is_active])>{{ $rule->is_active ? 'ACTIVE' : 'DISABLED' }}</span></td><td><a class="text-link" href="{{ route('notifications.edit', $rule) }}">Edit →</a></td></tr>
-@empty <tr><td colspan="7" class="empty">No alert rules yet.</td></tr> @endforelse
+<div class="page-head"><div><h1>Notifications</h1><p>Realtime issue emails for everyone, plus a daily email summary.</p></div><a class="button" href="{{ route('users.index') }}">Manage users</a></div>
+<div class="notice">Every active Admin and Viewer receives an email for each error event and status change, including RESOLVED and IGNORED. Daily follow-ups remain included in the daily summary.</div>
+<div class="notice">Every active Admin and Viewer receives the previous day's summary at <strong>{{ config('sivera.digest_time') }} · {{ config('sivera.timezone') }}</strong>, including days with no events. The email also lists issues awaiting follow-up. RESOLVED and IGNORED issues still appear in activity summaries and status-change alerts, but receive no daily follow-up.</div>
+<section class="panel"><div class="panel-head"><h2>Email recipients</h2><span class="panel-meta">All {{ $recipients->total() }} active users · managed under Users</span></div><div class="table-scroll"><table><thead><tr><th>User</th><th>Email address</th><th>Role</th></tr></thead><tbody>
+@forelse ($recipients as $recipient)
+<tr><td class="table-title">{{ $recipient->name }}</td><td>{{ $recipient->email }}</td><td>{{ ucfirst($recipient->role) }}</td></tr>
+@empty <tr><td colspan="3" class="empty">No active users.</td></tr> @endforelse
 </tbody></table></div></section>
-<section class="panel"><div class="panel-head"><div><span class="eyebrow">DELIVERY</span><h2>Recent notifications</h2></div></div><div class="table-scroll"><table><thead><tr><th>TIME</th><th>ISSUE</th><th>RULE</th><th>CHANNEL</th><th>STATUS</th></tr></thead><tbody>
-@forelse($logs as $log)
-<tr><td>{{ $log->created_at }}</td><td><a class="text-link" href="{{ route('issues.show', $log->issue) }}">{{ $log->issue->exception_class }}</a></td><td>{{ $log->rule->name }}</td><td>{{ strtoupper($log->channel) }}</td><td><span @class(['badge', 'enabled' => $log->status === 'sent'])>{{ strtoupper($log->status) }}</span></td></tr>
-@empty <tr><td colspan="5" class="empty">No alerts have been sent yet.</td></tr> @endforelse
+<div class="pagination">{{ $recipients->links() }}</div>
+<section class="panel"><div class="panel-head"><h2>Delivery history</h2><span class="panel-meta">{{ $logs->total() }} deliveries</span></div><div class="table-scroll"><table><thead><tr><th>Created</th><th>Summary date / issue</th><th>Recipient</th><th>Status</th></tr></thead><tbody>
+@forelse ($logs as $log)
+<tr><td>@include('layouts.timestamp', ['value' => $log->created_at, 'databaseGenerated' => true])</td><td>@if($log->digest_date){{ $log->digest_date }}@elseif($log->issue)<a class="text-link" href="{{ route('issues.show', $log->issue) }}">{{ $log->issue->exception_class }}</a>@else Historical alert @endif</td><td>{{ $log->recipient_email ?? $log->digest_recipient ?? $log->user?->email ?? $log->rule?->name }}</td><td><span class="badge">{{ ucfirst($log->status) }}</span></td></tr>
+@empty <tr><td colspan="4" class="empty">No deliveries yet.</td></tr> @endforelse
 </tbody></table></div></section>
+<div class="pagination">{{ $logs->links() }}</div>
 @endsection

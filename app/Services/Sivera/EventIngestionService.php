@@ -5,15 +5,15 @@ namespace App\Services\Sivera;
 use App\Models\Application;
 use App\Models\EventReceipt;
 use App\Models\Issue;
+use App\Models\IssueAlert;
 use App\Models\IssueOccurrence;
 use App\Models\IssueStatusHistory;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class EventIngestionService
 {
-    public function __construct(private NotificationService $notifications) {}
-
     /**
      * @param  array<string, mixed>  $event
      */
@@ -22,7 +22,7 @@ class EventIngestionService
         return DB::transaction(function () use ($application, $event, $sourceIp): bool {
             Application::query()->whereKey($application->id)->lockForUpdate()->firstOrFail();
 
-            if (EventReceipt::query()->where('event_id', $event['event_id'])->exists()) {
+            if (EventReceipt::query()->where('application_id', $application->id)->where('event_id', $event['event_id'])->exists()) {
                 return true;
             }
 
@@ -31,8 +31,8 @@ class EventIngestionService
             $file = $this->relativePath($exception['file'] ?? null);
             $route = $this->clean($request['route'] ?? null);
             $now = now();
-            $wasReopened = false;
-            $isNew = false;
+            $occurredAt = CarbonImmutable::parse($event['occurred_at'], 'UTC')->utc();
+            $statusHistory = null;
             $fingerprint = hash('sha256', implode("\n", [
                 $application->id,
                 $exception['class'],
@@ -51,19 +51,17 @@ class EventIngestionService
                 $issue->last_seen_at = $now;
 
                 if ($issue->status === 'RESOLVED' && config('sivera.auto_reopen', true)) {
-                    IssueStatusHistory::create([
+                    $statusHistory = IssueStatusHistory::create([
                         'issue_id' => $issue->id,
                         'from_status' => 'RESOLVED',
                         'to_status' => 'REOPENED',
                     ]);
                     $issue->status = 'REOPENED';
                     $issue->reopened_at = $now;
-                    $wasReopened = true;
                 }
 
                 $issue->save();
             } else {
-                $isNew = true;
                 $issue = Issue::create([
                     'uuid' => (string) Str::uuid(),
                     'application_id' => $application->id,
@@ -82,11 +80,22 @@ class EventIngestionService
                 ]);
             }
 
-            EventReceipt::create([
+            $receipt = EventReceipt::create([
+                'application_id' => $application->id,
                 'issue_id' => $issue->id,
                 'event_id' => $event['event_id'],
-                'occurred_at' => $event['occurred_at'],
+                'occurred_at' => $occurredAt,
             ]);
+            IssueAlert::create(['issue_id' => $issue->id, 'event_receipt_id' => $receipt->id, 'type' => 'event']);
+            if ($statusHistory !== null) {
+                IssueAlert::create([
+                    'issue_id' => $issue->id,
+                    'status_history_id' => $statusHistory->id,
+                    'type' => 'status_changed',
+                    'from_status' => 'RESOLVED',
+                    'status' => 'REOPENED',
+                ]);
+            }
 
             if ($this->shouldStoreDetail($issue->occurrence_count)) {
                 $frames = array_map(fn (array $frame): array => [
@@ -97,6 +106,7 @@ class EventIngestionService
                 ], $event['stack_trace'] ?? []);
 
                 IssueOccurrence::create([
+                    'application_id' => $application->id,
                     'issue_id' => $issue->id,
                     'event_id' => $event['event_id'],
                     'stack_trace_json' => $frames,
@@ -107,19 +117,9 @@ class EventIngestionService
                     ],
                     'user_reference' => isset($event['user']['id']) ? (string) $event['user']['id'] : null,
                     'source_ip' => $sourceIp,
-                    'occurred_at' => $event['occurred_at'],
+                    'occurred_at' => $occurredAt,
                 ]);
             }
-
-            if ($isNew && $issue->severity === 'CRITICAL') {
-                $this->notifications->evaluate($issue, 'new_critical');
-            }
-
-            if ($wasReopened) {
-                $this->notifications->evaluate($issue, 'reopened');
-            }
-
-            $this->notifications->evaluate($issue, 'high_frequency');
 
             return false;
         });
@@ -153,8 +153,11 @@ class EventIngestionService
             return null;
         }
 
-        $value = preg_replace('/\bBearer\s+\S+/i', '[REDACTED]', $value);
+        $pattern = <<<'REGEX'
+~(["']?[\w-]*(?:password|passwd|secret|token|authorization|cookie|session|bearer|api[_-]?key)[\w-]*["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,;\r\n}&]+)~i
+REGEX;
+        $value = preg_replace($pattern, '$1"[REDACTED]"', $value);
 
-        return preg_replace('/\b(password|passwd|secret|token|authorization|cookie|api[_-]?key)\b\s*[:=]\s*[^\s,;]+/i', '$1=[REDACTED]', $value);
+        return preg_replace('/\bBearer\s+[^\s"\'<> ,;}\]]+/i', '[REDACTED]', $value);
     }
 }

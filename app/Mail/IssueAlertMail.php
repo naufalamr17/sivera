@@ -2,6 +2,8 @@
 
 namespace App\Mail;
 
+use App\Models\IssueAlert;
+use App\Services\Sivera\DisplayTime;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
@@ -12,25 +14,24 @@ class IssueAlertMail extends Mailable
 {
     use Queueable, SerializesModels;
 
-    public function __construct(public string $bodyText, public string $severity) {}
+    public function __construct(public IssueAlert $alert) {}
 
-    /**
-     * Get the message envelope.
-     */
     public function envelope(): Envelope
     {
-        return new Envelope(
-            subject: '[SIVERA] '.$this->severity.' issue',
-        );
+        $activity = $this->alert->type === 'status_changed'
+            ? 'Status changed to '.$this->alert->status : 'Error event';
+
+        return new Envelope(subject: '[SIVERA] '.$activity.' - '.$this->alert->issue->application->name);
     }
 
-    /**
-     * Get the message content definition.
-     */
     public function content(): Content
     {
+        $createdAt = app(DisplayTime::class)->fromDatabase($this->alert->created_at);
+
         return new Content(
-            text: 'mail.issue-alert',
+            view: 'mail.issue-alert',
+            text: 'mail.issue-alert-text',
+            with: ['alertTime' => $createdAt->timezone(config('sivera.timezone'))->format('Y-m-d H:i:s')],
         );
     }
 }

@@ -4,47 +4,54 @@ namespace App\Services\Sivera;
 
 use App\Jobs\SendNotificationJob;
 use App\Models\Issue;
+use App\Models\IssueAlert;
 use App\Models\NotificationLog;
-use App\Models\NotificationRule;
-use Illuminate\Support\Facades\DB;
+use App\Models\User;
 
 class NotificationService
 {
-    public function evaluate(Issue $issue, string $trigger): void
+    public function createDailyFollowUps(string $date): void
     {
-        $rules = NotificationRule::query()->where('is_active', true)->where('trigger', $trigger)
-            ->where(fn ($query) => $query->whereNull('severity')->orWhere('severity', $issue->severity))
-            ->get();
-
-        foreach ($rules as $rule) {
-            if ($trigger === 'high_frequency') {
-                $count = $issue->receipts()
-                    ->where('created_at', '>=', now()->subMinutes($rule->frequency_window_minutes))
-                    ->count();
-
-                if ($count < $rule->frequency_threshold) {
-                    continue;
+        Issue::query()->whereNotIn('status', Issue::CLOSED_STATUSES)->select(['id', 'status'])
+            ->chunkById(500, function ($issues) use ($date): void {
+                foreach ($issues as $issue) {
+                    IssueAlert::query()->firstOrCreate([
+                        'issue_id' => $issue->id,
+                        'follow_up_date' => $date,
+                    ], [
+                        'type' => 'follow_up',
+                        'status' => $issue->status,
+                    ]);
                 }
-            }
+            });
+    }
 
-            $recent = NotificationLog::query()
-                ->where('issue_id', $issue->id)
-                ->where('notification_rule_id', $rule->id)
-                ->where('created_at', '>=', now()->subMinutes($rule->cooldown_minutes))
-                ->exists();
-
-            if ($recent) {
-                continue;
-            }
-
-            $log = NotificationLog::create([
-                'issue_id' => $issue->id,
-                'notification_rule_id' => $rule->id,
-                'channel' => $rule->channel,
+    /** @return array{sent: int, failed: int} */
+    public function sendDigest(string $date): array
+    {
+        $result = ['sent' => 0, 'failed' => 0];
+        $users = User::query()->where('is_active', true)->orderBy('id')->get()
+            ->unique(fn (User $user): string => mb_strtolower(trim($user->email)));
+        foreach ($users as $user) {
+            $log = NotificationLog::query()->firstOrCreate([
+                'digest_date' => $date,
+                'digest_recipient' => mb_strtolower(trim($user->email)),
+            ], [
+                'user_id' => $user->id,
+                'channel' => 'email',
                 'status' => 'pending',
             ]);
-
-            DB::afterCommit(fn () => SendNotificationJob::dispatchAfterResponse($log->id));
+            if ($log->status === 'sent') {
+                continue;
+            }
+            $log->update(['user_id' => $user->id]);
+            SendNotificationJob::dispatchSync($log->id);
+            $status = $log->fresh()->status;
+            if (isset($result[$status])) {
+                $result[$status]++;
+            }
         }
+
+        return $result;
     }
 }

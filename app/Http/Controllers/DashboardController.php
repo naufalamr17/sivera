@@ -2,71 +2,47 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\DashboardRequest;
 use App\Models\Application;
-use App\Models\EventReceipt;
 use App\Models\Issue;
+use App\Services\Sivera\IssueAnalytics;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class DashboardController extends Controller
 {
-    public function index(): View
+    public function index(DashboardRequest $request, IssueAnalytics $analytics): View
     {
-        return view('dashboard', [
-            'summary' => $this->summary(),
-            'activity' => $this->activity(),
-            'pollSeconds' => config('sivera.poll_seconds'),
-        ]);
+        return view('dashboard', ['summary' => $this->summary($request, $analytics)]);
     }
 
-    public function liveSummary(): JsonResponse
+    public function liveSummary(DashboardRequest $request, IssueAnalytics $analytics): JsonResponse
     {
-        return response()->json($this->summary());
+        return response()->json($this->summary($request, $analytics))->header('Cache-Control', 'private, no-store');
     }
 
-    /**
-     * @return array<string, mixed>
-     */
-    private function summary(): array
+    /** @return array<string, mixed> */
+    private function summary(DashboardRequest $request, IssueAnalytics $analytics): array
     {
-        return [
-            'applications' => Application::query()->count(),
-            'open' => Issue::query()->whereNotIn('status', ['RESOLVED', 'IGNORED'])->count(),
-            'critical' => Issue::query()->where('severity', 'CRITICAL')->whereNotIn('status', ['RESOLVED', 'IGNORED'])->count(),
-            'today' => EventReceipt::query()->where('created_at', '>=', today())->where('created_at', '<', today()->addDay())->count(),
-            'resolved' => Issue::query()->where('status', 'RESOLVED')->count(),
-            'latest' => Issue::query()->with('application:id,name,slug')->latest('last_seen_at')->limit(10)->get([
-                'id', 'uuid', 'application_id', 'exception_class', 'message', 'severity', 'status', 'occurrence_count', 'last_seen_at',
-            ]),
-        ];
-    }
+        $filters = $request->validated();
+        $today = CarbonImmutable::now(config('sivera.timezone'));
+        $from = $filters['from'] ?? $filters['to'] ?? $today->subDays(6)->toDateString();
+        $to = $filters['to'] ?? $filters['from'] ?? $today->toDateString();
+        abort_if(CarbonImmutable::parse($from)->diffInDays($to) > 365, 422, 'Choose a range of at most 366 days.');
 
-    /**
-     * @return array<int, array{label: string, count: int, height: int}>
-     */
-    private function activity(): array
-    {
-        $bucket = DB::connection()->getDriverName() === 'sqlite'
-            ? "strftime('%Y-%m-%d %H:00', created_at)"
-            : "DATE_FORMAT(created_at, '%Y-%m-%d %H:00')";
-        $counts = EventReceipt::query()
-            ->where('created_at', '>=', now()->subHours(23)->startOfHour())
-            ->selectRaw($bucket.' as hour_bucket, COUNT(*) as total')
-            ->groupBy('hour_bucket')
-            ->pluck('total', 'hour_bucket');
-        $hours = [];
+        $summary = $analytics->summary($from, $to, (int) ($filters['issues_page'] ?? 1));
+        $summary['application_tiles'] = Application::query()->select(['name', 'slug', 'environment', 'is_active'])
+            ->withCount(['issues as open_issues_count' => fn ($query) => $query->whereNotIn('status', Issue::CLOSED_STATUSES)])
+            ->orderBy('name')->orderBy('id')->get()
+            ->map(fn (Application $application): array => [
+                'name' => $application->name,
+                'environment' => $application->environment,
+                'is_active' => $application->is_active,
+                'open_issues_count' => (int) $application->open_issues_count,
+                'url' => route('applications.show', $application),
+            ])->all();
 
-        for ($offset = 23; $offset >= 0; $offset--) {
-            $hour = now()->subHours($offset)->startOfHour();
-            $hours[] = ['label' => $hour->format('H:i'), 'count' => (int) ($counts[$hour->format('Y-m-d H:00')] ?? 0)];
-        }
-
-        $maximum = max(1, ...array_column($hours, 'count'));
-
-        return array_map(fn (array $hour): array => [
-            ...$hour,
-            'height' => $hour['count'] === 0 ? 0 : max(3, (int) round($hour['count'] / $maximum * 100)),
-        ], $hours);
+        return $summary;
     }
 }

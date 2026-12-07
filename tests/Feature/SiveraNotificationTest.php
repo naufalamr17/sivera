@@ -1,139 +1,198 @@
 <?php
 
+use App\Jobs\SendIssueAlertEmailJob;
 use App\Jobs\SendNotificationJob;
+use App\Mail\DailyDigestMail;
 use App\Models\Application;
+use App\Models\EventReceipt;
 use App\Models\Issue;
+use App\Models\IssueAlert;
 use App\Models\NotificationLog;
 use App\Models\NotificationRule;
 use App\Models\User;
 use App\Services\Sivera\EventIngestionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class);
 
-it('groups 50 occurrences and creates one high frequency alert during cooldown', function () {
-    $application = Application::factory()->create();
-    NotificationRule::factory()->create([
-        'trigger' => 'high_frequency',
-        'severity' => null,
-        'frequency_threshold' => 5,
-        'frequency_window_minutes' => 5,
-        'cooldown_minutes' => 30,
-    ]);
-    $ingestion = app(EventIngestionService::class);
+beforeEach(function () {
+    Queue::fake([SendIssueAlertEmailJob::class]);
+});
 
+it('queues event emails during bursts and keeps live activity available without inline delivery', function () {
+    Mail::fake();
+    Bus::fake();
+    $application = Application::factory()->create();
+    NotificationRule::factory()->create();
     for ($index = 0; $index < 50; $index++) {
-        $ingestion->ingest($application, [
+        app(EventIngestionService::class)->ingest($application, [
             'event_id' => (string) Str::ulid(),
             'application' => $application->slug,
             'environment' => 'production',
-            'severity' => 'error',
+            'severity' => 'critical',
             'exception' => ['class' => 'RuntimeException', 'message' => 'Example error', 'file' => 'app/Service.php', 'line' => 10],
             'request' => ['method' => 'GET', 'route' => 'example', 'path' => '/example'],
             'occurred_at' => now()->toIso8601String(),
         ], '192.0.2.10');
     }
-
-    expect(Issue::count())->toBe(1)
-        ->and(Issue::first()->occurrence_count)->toBe(50)
-        ->and(NotificationLog::count())->toBe(1);
+    expect(Issue::count())->toBe(1)->and(Issue::first()->occurrence_count)->toBe(50)
+        ->and(EventReceipt::count())->toBe(50)->and(NotificationLog::count())->toBe(0);
+    Mail::assertNothingSent();
+    Bus::assertDispatched(SendIssueAlertEmailJob::class, 50);
+    $this->actingAs(User::factory()->create())->getJson(route('notifications.feed'))
+        ->assertOk()->assertJsonCount(20, 'events')->assertJsonPath('cursor', 50);
 });
 
-it('sends configured email and Qontak alerts without storing provider credentials', function () {
-    $issue = Issue::factory()->create(['severity' => 'CRITICAL']);
-    $emailRule = NotificationRule::factory()->create(['target' => 'alerts@example.test']);
-    $emailLog = NotificationLog::create([
-        'issue_id' => $issue->id,
-        'notification_rule_id' => $emailRule->id,
-        'channel' => 'email',
-        'status' => 'pending',
-    ]);
+it('sends one previous local day summary to every active user and prevents duplicate delivery', function () {
+    $this->travelTo(now()->setDate(2026, 10, 27)->setTime(1, 0));
+    config()->set('sivera.timezone', 'Asia/Jakarta');
     Mail::fake();
-    (new SendNotificationJob($emailLog->id))->handle();
+    User::factory()->admin()->create(['email' => 'alerts@example.test']);
+    User::factory()->create(['email' => 'viewer@example.test']);
+    User::factory()->create(['email' => 'ALERTS@example.test']);
+    User::factory()->create(['is_active' => false]);
+    NotificationRule::factory()->create(['channel' => 'qontak', 'target' => '6281234567890']);
+    $issue = Issue::factory()->create(['severity' => 'CRITICAL', 'message' => 'Database unavailable']);
+    foreach (['2026-10-25 17:00:00', '2026-10-26 16:59:59', '2026-10-25 16:59:59', '2026-10-26 17:00:00'] as $time) {
+        $receipt = EventReceipt::factory()->for($issue)->create();
+        DB::table('event_receipts')->where('id', $receipt->id)->update(['created_at' => $time]);
+    }
+    $this->artisan('sivera:send-digest')->assertSuccessful();
+    $this->artisan('sivera:send-digest')->assertSuccessful();
+    Mail::assertSentCount(2);
+    Mail::assertSent(DailyDigestMail::class, fn ($mail) => $mail->hasTo('viewer@example.test'));
+    Mail::assertSent(DailyDigestMail::class, function (DailyDigestMail $mail): bool {
+        expect($mail->summary['from'])->toBe('2026-10-26')->and($mail->summary['events'])->toBe(2);
+        expect($mail->render())->toContain('Database unavailable', '2026-10-26', 'Inspect issue');
 
-    Mail::assertSentCount(1);
-    expect($emailLog->fresh()->status)->toBe('sent');
-
-    config()->set('services.qontak.token', 'dummy-token');
-    config()->set('services.qontak.channel_id', 'dummy-channel');
-    config()->set('services.qontak.template_id', 'dummy-template');
-    Http::fake(['service-chat.qontak.com/*' => Http::response(['status' => 'ok'], 200)]);
-    $qontakRule = NotificationRule::factory()->create([
-        'name' => 'WhatsApp critical',
-        'channel' => 'qontak',
-        'target' => '6281234567890',
-        'target_name' => 'Operations',
-    ]);
-    $qontakLog = NotificationLog::create([
-        'issue_id' => $issue->id,
-        'notification_rule_id' => $qontakRule->id,
-        'channel' => 'qontak',
-        'status' => 'pending',
-    ]);
-    (new SendNotificationJob($qontakLog->id))->handle();
-
-    Http::assertSent(function ($request): bool {
-        $payload = $request->data();
-
-        return $request->url() === 'https://service-chat.qontak.com/api/open/v1/broadcasts/whatsapp/direct'
-            && $payload['to_number'] === '6281234567890'
-            && $payload['parameters']['body'][1]['key'] === '2'
-            && ! str_contains($payload['parameters']['body'][1]['value_text'], "\n");
+        return $mail->hasTo('alerts@example.test');
     });
-    expect($qontakLog->fresh()->status)->toBe('sent')
-        ->and($qontakLog->fresh()->response_code)->toBe(200);
+    expect(NotificationLog::count())->toBe(2)->and(NotificationLog::first()->status)->toBe('sent')
+        ->and(NotificationLog::first()->issue_id)->toBeNull();
 });
 
-it('allows only admins to configure alert rules', function () {
-    $viewer = User::factory()->create();
-    $admin = User::factory()->admin()->create();
-    $payload = [
-        'name' => 'Critical email',
-        'trigger' => 'new_critical',
-        'channel' => 'email',
-        'target' => 'alerts@example.test',
-        'severity' => 'CRITICAL',
-        'frequency_threshold' => 10,
-        'frequency_window_minutes' => 5,
-        'cooldown_minutes' => 30,
-        'is_active' => '1',
-    ];
-
-    $this->actingAs($viewer)->post(route('notifications.store'), $payload)->assertForbidden();
-    $this->actingAs($admin)->post(route('notifications.store'), $payload)->assertRedirect(route('notifications.index'));
-
-    expect(NotificationRule::count())->toBe(1);
+it('sends a clear zero event summary and skips legacy queued notifications', function () {
+    Mail::fake();
+    $rule = NotificationRule::factory()->create();
+    $legacy = NotificationLog::factory()->create(['notification_rule_id' => $rule->id]);
+    SendNotificationJob::dispatchSync($legacy->id);
+    Mail::assertNothingSent();
+    User::factory()->create();
+    $this->artisan('sivera:send-digest', ['--date' => now()->subDays(2)->toDateString()])->assertSuccessful();
+    Mail::assertSent(DailyDigestMail::class, fn ($mail) => $mail->summary['events'] === 0);
 });
 
-it('normalizes WhatsApp recipients in admin settings', function () {
-    $admin = User::factory()->admin()->create();
-
-    $this->actingAs($admin)->post(route('notifications.store'), [
-        'name' => 'Operations WhatsApp',
-        'trigger' => 'reopened',
-        'channel' => 'qontak',
-        'target' => '0812-3456-7890',
-        'target_name' => 'Operations',
-        'frequency_threshold' => 10,
-        'frequency_window_minutes' => 5,
-        'cooldown_minutes' => 30,
-        'is_active' => '1',
-    ])->assertRedirect(route('notifications.index'));
-
-    expect(NotificationRule::firstOrFail()->target)->toBe('6281234567890');
+it('records a failed delivery and retries it without resending successful recipients', function () {
+    User::factory()->create(['email' => 'first@example.test']);
+    User::factory()->create(['email' => 'second@example.test']);
+    Mail::shouldReceive('to')->once()->with('first@example.test')->andThrow(new RuntimeException('SMTP unavailable'));
+    Mail::shouldReceive('to')->once()->with('second@example.test')->andReturnSelf();
+    Mail::shouldReceive('send')->once();
+    Mail::shouldReceive('getDefaultDriver')->andReturn('array');
+    $date = now(config('sivera.timezone'))->subDays(2)->toDateString();
+    $this->artisan('sivera:send-digest', ['--date' => $date])->assertFailed();
+    expect(NotificationLog::query()->where('status', 'failed')->count())->toBe(1)
+        ->and(NotificationLog::query()->where('status', 'sent')->count())->toBe(1);
+    Mail::fake();
+    $this->artisan('sivera:send-digest', ['--date' => $date])->assertSuccessful();
+    Mail::assertSentCount(1);
+    Mail::assertSent(DailyDigestMail::class, fn ($mail) => $mail->hasTo('first@example.test'));
+    expect(NotificationLog::query()->where('status', 'sent')->count())->toBe(2);
 });
 
-it('alerts when an admin raises severity or reopens an issue', function () {
-    $admin = User::factory()->admin()->create();
+it('rejects invalid and unfinished digest days', function (string $date) {
+    $this->travelTo(now()->setDate(2026, 10, 27)->setTime(1, 0));
+    Mail::fake();
+    $this->artisan('sivera:send-digest', ['--date' => $date])->assertFailed();
+    Mail::assertNothingSent();
+})->with(['not-a-date', '2026-02-30', '2026-10-27', '2026-10-28']);
+
+it('shows active users as recipients to admins and retires manual recipient configuration', function () {
+    $viewer = User::factory()->create(['email' => 'viewer@example.test']);
+    User::factory()->create(['email' => 'disabled@example.test', 'is_active' => false]);
+    $this->actingAs($viewer)->get(route('notifications.index'))->assertForbidden();
+    $this->actingAs(User::factory()->admin()->create())->get(route('notifications.index'))->assertOk()
+        ->assertSee('viewer@example.test')->assertDontSee('disabled@example.test')->assertDontSee('Add recipient');
+    $this->get('/settings/notifications/create')->assertNotFound();
+    $this->post('/settings/notifications', ['target' => 'outside@example.test'])->assertStatus(405);
+});
+
+it('keeps severity and status changes independent of email delivery', function () {
+    Mail::fake();
+    NotificationRule::factory()->create();
     $issue = Issue::factory()->create(['severity' => 'ERROR', 'status' => 'RESOLVED']);
-    NotificationRule::factory()->create(['name' => 'Escalation', 'trigger' => 'becomes_critical', 'severity' => 'CRITICAL']);
-    NotificationRule::factory()->create(['name' => 'Reopen', 'trigger' => 'reopened', 'severity' => null]);
+    $this->actingAs(User::factory()->admin()->create())->post(route('issues.severity', $issue), ['severity' => 'CRITICAL', 'comment' => 'Escalating severity.'])->assertRedirect();
+    $this->post(route('issues.status', $issue), ['status' => 'REOPENED', 'comment' => 'Problem recurred.'])->assertRedirect();
+    expect($issue->fresh()->status)->toBe('REOPENED')->and(NotificationLog::count())->toBe(0);
+    Mail::assertNothingSent();
+});
 
-    $this->actingAs($admin)->post(route('issues.severity', $issue), ['severity' => 'CRITICAL'])->assertRedirect();
-    $this->post(route('issues.status', $issue), ['status' => 'REOPENED'])->assertRedirect();
+it('pages live activity without losing events during a burst and protects the endpoint', function () {
+    $this->getJson(route('notifications.feed'))->assertUnauthorized();
+    $this->postJson(route('notifications.read'), ['through' => 0])->assertUnauthorized();
+    $user = User::factory()->create();
+    $issue = Issue::factory()->create(['message' => '<script>alert(1)</script>']);
+    foreach (EventReceipt::factory()->for($issue)->count(55)->create() as $receipt) {
+        IssueAlert::factory()->for($issue)->create(['type' => 'event', 'event_receipt_id' => $receipt->id]);
+    }
+    $first = $this->actingAs($user)->getJson(route('notifications.feed', ['after' => 0]))->assertOk()
+        ->assertJsonCount(50, 'events')->assertJsonPath('has_more', true)->assertJsonPath('cursor', 50);
+    expect($first->json('events.0.received_at'))->toMatch('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/');
+    $this->getJson(route('notifications.feed', ['after' => $first->json('cursor')]))->assertOk()
+        ->assertJsonCount(5, 'events')->assertJsonPath('cursor', 55)->assertJsonPath('has_more', false);
+    $this->getJson(route('notifications.feed', ['after' => 55]))->assertOk()->assertJsonCount(0, 'events')->assertJsonPath('cursor', 55);
+    $this->getJson(route('notifications.feed', ['after' => -1]))->assertUnprocessable();
+    $user->update(['is_active' => false]);
+    $this->getJson(route('notifications.feed'))->assertForbidden();
+    $this->actingAs($user)->postJson(route('notifications.read'), ['through' => 0])->assertForbidden();
+});
 
-    expect(NotificationLog::count())->toBe(2);
+it('persists notification reads for the signed-in user across sessions', function () {
+    $reader = User::factory()->create();
+    $otherUser = User::factory()->create();
+    $issue = Issue::factory()->create();
+    $first = IssueAlert::factory()->for($issue)->create();
+    $second = IssueAlert::factory()->create();
+    $issuePath = 'read_state.issues.'.$issue->uuid;
+
+    $this->actingAs($reader)->getJson(route('notifications.feed'))->assertOk()
+        ->assertJsonPath('read_state.through', 0)->assertJsonMissingPath($issuePath);
+    $this->postJson(route('notifications.read'), ['alert_id' => $first->id, 'user_id' => $otherUser->id])
+        ->assertOk()->assertJsonPath($issuePath, $first->id)->assertJsonPath('read_state.through', 0);
+
+    $this->actingAs($otherUser)->getJson(route('notifications.feed'))->assertOk()
+        ->assertJsonPath('read_state.through', 0)->assertJsonMissingPath($issuePath);
+    $this->actingAs($reader->fresh())->getJson(route('notifications.feed'))->assertOk()
+        ->assertJsonPath($issuePath, $first->id);
+
+    $newAlert = IssueAlert::factory()->for($issue)->create();
+    $this->getJson(route('notifications.feed', ['after' => $second->id]))->assertOk()
+        ->assertJsonPath('events.0.id', $newAlert->id)->assertJsonPath($issuePath, $first->id);
+
+    $this->postJson(route('notifications.read'), ['through' => $second->id])->assertOk()
+        ->assertJsonPath('read_state.through', $second->id)->assertJsonMissingPath($issuePath)
+        ->assertJsonPath('read_state.version', 2);
+    $this->postJson(route('notifications.read'), ['alert_id' => $newAlert->id])->assertOk()
+        ->assertJsonPath($issuePath, $newAlert->id)->assertJsonPath('read_state.version', 3);
+    $this->postJson(route('notifications.read'), ['through' => $first->id])->assertOk()
+        ->assertJsonPath('read_state.through', $second->id)->assertJsonPath($issuePath, $newAlert->id)
+        ->assertJsonPath('read_state.version', 3);
+    $this->actingAs($otherUser->fresh())->getJson(route('notifications.feed'))->assertOk()
+        ->assertJsonPath('read_state.through', 0)->assertJsonMissingPath($issuePath);
+});
+
+it('validates read requests and bounds the cursor to existing activity', function () {
+    $alert = IssueAlert::factory()->create();
+    $this->actingAs(User::factory()->create());
+
+    $this->postJson(route('notifications.read'))->assertUnprocessable();
+    $this->postJson(route('notifications.read'), ['alert_id' => $alert->id, 'through' => $alert->id])->assertUnprocessable();
+    $this->postJson(route('notifications.read'), ['alert_id' => $alert->id + 1])->assertNotFound();
+    $this->postJson(route('notifications.read'), ['through' => $alert->id + 100])->assertOk()
+        ->assertJsonPath('read_state.through', $alert->id);
 });

@@ -3,8 +3,11 @@
 use App\Models\ApiRequestLog;
 use App\Models\Application;
 use App\Models\ApplicationCredential;
+use App\Models\EventReceipt;
 use App\Models\Issue;
 use App\Models\IssueOccurrence;
+use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -54,6 +57,45 @@ beforeEach(function () {
     $this->credential = ApplicationCredential::factory()->for($this->application)->create();
 });
 
+it('isolates duplicate event ids by application even when the issue changes', function () {
+    $otherApplication = Application::factory()->create();
+    $otherCredential = ApplicationCredential::factory()->for($otherApplication)->create();
+    $first = eventPayload($this->application);
+    $second = eventPayload($otherApplication);
+    $second['event_id'] = $first['event_id'];
+
+    sendEvent($this, $this->application, $this->credential, $first)->assertAccepted()->assertJsonPath('duplicate', false);
+    sendEvent($this, $otherApplication, $otherCredential, $second)->assertAccepted()->assertJsonPath('duplicate', false);
+    $second['exception']['line'] = 999;
+    sendEvent($this, $otherApplication, $otherCredential, $second)->assertAccepted()->assertJsonPath('duplicate', true);
+
+    expect(EventReceipt::count())->toBe(2)
+        ->and(IssueOccurrence::count())->toBe(2)
+        ->and(Issue::count())->toBe(2)
+        ->and(Issue::query()->sum('occurrence_count'))->toBe(2);
+});
+
+it('bounds unauthenticated request logs across source addresses', function () {
+    for ($attempt = 0; $attempt < 65; $attempt++) {
+        $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.'.($attempt + 1)])
+            ->postJson('/api/v1/events', [])->assertUnauthorized();
+    }
+    expect(ApiRequestLog::count())->toBe(60);
+    sendEvent($this, $this->application, $this->credential, eventPayload($this->application))->assertAccepted();
+    expect(ApiRequestLog::count())->toBe(61);
+    $this->travel(61)->seconds();
+    $this->postJson('/api/v1/events', [])->assertUnauthorized();
+    expect(ApiRequestLog::count())->toBe(62);
+});
+
+it('throttles ingestion before signature processing and database logging', function () {
+    for ($attempt = 0; $attempt < 600; $attempt++) {
+        $this->postJson('/api/v1/events', [])->assertUnauthorized();
+    }
+    $this->postJson('/api/v1/events', [])->assertTooManyRequests()->assertHeader('Retry-After');
+    expect(ApiRequestLog::count())->toBe(60);
+});
+
 it('accepts signed events, groups issues, and keeps duplicate event ids idempotent', function () {
     $first = eventPayload($this->application);
     sendEvent($this, $this->application, $this->credential, $first)->assertStatus(202)->assertJsonPath('duplicate', false);
@@ -68,6 +110,29 @@ it('accepts signed events, groups issues, and keeps duplicate event ids idempote
         ->and(Issue::first()->message)->not->toContain('supersecret')
         ->and(Issue::first()->file)->toBe('app/Services/Invoice.php');
 });
+
+it('normalizes source event timestamps to UTC before storing and displaying them in WIB', function (string $occurredAt) {
+    config()->set('sivera.timezone', 'Asia/Jakarta');
+    $this->travelTo(CarbonImmutable::parse('2026-11-11T07:31:05Z'));
+    $this->credential->update(['valid_from' => now()->subMinute()]);
+    $payload = eventPayload($this->application);
+    $payload['occurred_at'] = $occurredAt;
+
+    sendEvent($this, $this->application, $this->credential, $payload)->assertAccepted();
+
+    $this->assertDatabaseHas('event_receipts', ['event_id' => $payload['event_id'], 'occurred_at' => '2026-11-11 07:31:05']);
+    $this->assertDatabaseHas('issue_occurrences', ['event_id' => $payload['event_id'], 'occurred_at' => '2026-11-11 07:31:05']);
+    $issue = Issue::firstOrFail();
+    expect($issue->last_seen_at->format('Y-m-d H:i:s'))->toBe('2026-11-11 07:31:05');
+
+    $response = $this->actingAs(User::factory()->create())->get(route('issues.show', $issue))->assertOk();
+    expect(substr_count($response->getContent(), '11 Nov 2026 14:31:05 WIB'))->toBe(3);
+})->with([
+    'WIB source' => '2026-11-11T14:31:05+07:00',
+    'negative offset source' => '2026-11-11T02:31:05-05:00',
+    'UTC source' => '2026-11-11T07:31:05Z',
+    'timezone omitted defaults to UTC' => '2026-11-11 07:31:05',
+]);
 
 it('rejects invalid signatures, expired timestamps, replayed nonces, and disabled applications', function () {
     $payload = eventPayload($this->application);
@@ -135,4 +200,29 @@ it('rejects oversized payloads before processing', function () {
         ->assertStatus(413);
 
     expect(Issue::count())->toBe(0);
+});
+
+it('redacts sensitive event messages before storing them', function (string $message, string $expected) {
+    $payload = eventPayload($this->application);
+    $payload['exception']['message'] = $message;
+    $payload['request']['path'] = '/example?'.$message;
+
+    sendEvent($this, $this->application, $this->credential, $payload)->assertStatus(202);
+
+    expect(Issue::firstOrFail()->message)->toBe($expected)
+        ->and(IssueOccurrence::firstOrFail()->request_metadata_json['path'])->toBe('/example?'.$expected);
+})->with('sensitive event messages');
+
+it('preserves long normalized file paths and groups their events', function () {
+    $relativePath = 'app/'.str_repeat('LongDirectory/', 30).'Service.php';
+    $payload = eventPayload($this->application);
+    $payload['exception']['file'] = '/home/server/'.$relativePath;
+
+    sendEvent($this, $this->application, $this->credential, $payload)->assertStatus(202);
+    $payload['event_id'] = (string) Str::ulid();
+    sendEvent($this, $this->application, $this->credential, $payload)->assertStatus(202);
+
+    expect(Issue::count())->toBe(1)
+        ->and(Issue::firstOrFail()->file)->toBe($relativePath)
+        ->and(Issue::firstOrFail()->occurrence_count)->toBe(2);
 });

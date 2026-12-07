@@ -7,12 +7,12 @@ use App\Http\Requests\UpdateIssueRequest;
 use App\Models\Application;
 use App\Models\AuditLog;
 use App\Models\Issue;
-use App\Models\IssueComment;
+use App\Models\IssueAlert;
 use App\Models\IssueStatusHistory;
-use App\Services\Sivera\NotificationService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class IssueController extends Controller
@@ -23,11 +23,12 @@ class IssueController extends Controller
         $issues = Issue::query()->with('application:id,name,slug')
             ->when($filters['application'] ?? null, fn ($query, $value) => $query->where('application_id', $value))
             ->when($filters['severity'] ?? null, fn ($query, $value) => $query->where('severity', $value))
-            ->when($filters['status'] ?? null, fn ($query, $value) => $query->where('status', $value))
+            ->when($filters['status'] ?? null, fn ($query, $value) => $value === 'ACTIVE'
+                ? $query->whereNotIn('status', Issue::CLOSED_STATUSES) : $query->where('status', $value))
             ->when($filters['exception_class'] ?? null, fn ($query, $value) => $query->where('exception_class', 'like', '%'.$value.'%'))
             ->when($filters['route'] ?? null, fn ($query, $value) => $query->where('route', 'like', '%'.$value.'%'))
-            ->when($filters['from'] ?? null, fn ($query, $value) => $query->where('last_seen_at', '>=', Carbon::parse($value)->startOfDay()))
-            ->when($filters['to'] ?? null, fn ($query, $value) => $query->where('last_seen_at', '<', Carbon::parse($value)->addDay()->startOfDay()))
+            ->when($filters['from'] ?? null, fn ($query, $value) => $query->where('last_seen_at', '>=', Carbon::parse($value, config('sivera.timezone'))->startOfDay()->utc()))
+            ->when($filters['to'] ?? null, fn ($query, $value) => $query->where('last_seen_at', '<', Carbon::parse($value, config('sivera.timezone'))->addDay()->startOfDay()->utc()))
             ->when($filters['search'] ?? null, function ($query, $value) {
                 $query->where(function ($query) use ($value) {
                     $query->where('exception_class', 'like', '%'.$value.'%')
@@ -53,55 +54,41 @@ class IssueController extends Controller
         ]);
     }
 
-    public function status(UpdateIssueRequest $request, Issue $issue, NotificationService $notifications): RedirectResponse
+    public function update(UpdateIssueRequest $request, Issue $issue): RedirectResponse
     {
-        $status = $request->validated('status');
-        $previous = $issue->status;
+        DB::transaction(function () use ($request, $issue): void {
+            $issue = Issue::query()->lockForUpdate()->findOrFail($issue->id);
+            $previous = $issue->status;
+            $issue->status = $request->validated('status') ?? $previous;
+            $issue->severity = $request->validated('severity') ?? $issue->severity;
 
-        if ($previous !== $status) {
-            $issue->update([
-                'status' => $status,
-                strtolower($status).'_at' => now(),
-            ]);
-            IssueStatusHistory::create([
-                'issue_id' => $issue->id,
-                'from_status' => $previous,
-                'to_status' => $status,
-                'changed_by' => $request->user()->id,
-            ]);
-            $this->audit($request, 'issue.status_changed', $issue);
-
-            if ($status === 'REOPENED') {
-                $notifications->evaluate($issue, 'reopened');
+            if ($issue->isDirty('status')) {
+                $issue->setAttribute(strtolower($issue->status).'_at', now());
             }
-        }
+            $issue->save();
 
-        return back()->with('status', 'Issue status updated.');
-    }
+            if ($issue->wasChanged('status')) {
+                $history = IssueStatusHistory::create([
+                    'issue_id' => $issue->id,
+                    'from_status' => $previous,
+                    'to_status' => $issue->status,
+                    'changed_by' => $request->user()->id,
+                ]);
+                $this->audit($request, 'issue.status_changed', $issue);
+                IssueAlert::create(['issue_id' => $issue->id, 'status_history_id' => $history->id, 'type' => 'status_changed', 'from_status' => $previous, 'status' => $issue->status]);
+            }
+            if ($issue->wasChanged('severity')) {
+                $this->audit($request, 'issue.severity_changed', $issue);
+            }
 
-    public function severity(UpdateIssueRequest $request, Issue $issue, NotificationService $notifications): RedirectResponse
-    {
-        $previous = $issue->severity;
-        $issue->update(['severity' => $request->validated('severity')]);
-        $this->audit($request, 'issue.severity_changed', $issue);
+            $issue->comments()->create([
+                'user_id' => $request->user()->id,
+                'comment' => $request->validated('comment'),
+            ]);
+            $this->audit($request, 'issue.comment_added', $issue);
+        });
 
-        if ($previous !== 'CRITICAL' && $issue->severity === 'CRITICAL') {
-            $notifications->evaluate($issue, 'becomes_critical');
-        }
-
-        return back()->with('status', 'Severity updated.');
-    }
-
-    public function comment(UpdateIssueRequest $request, Issue $issue): RedirectResponse
-    {
-        IssueComment::create([
-            'issue_id' => $issue->id,
-            'user_id' => $request->user()->id,
-            'comment' => $request->validated('comment'),
-        ]);
-        $this->audit($request, 'issue.comment_added', $issue);
-
-        return back()->with('status', 'Comment added.');
+        return to_route('issues.show', $issue)->with('status', 'Issue updated.');
     }
 
     private function audit(Request $request, string $action, Issue $issue): void

@@ -171,12 +171,14 @@ function Navigation({ config }) {
 }
 
 function NotificationCenter({ config }) {
-    const readKey = "sivera.read.v2." + config.user.id;
     const deliveredKey = "sivera.delivered.v2." + config.user.id;
     const [events, setEvents] = useState([]);
-    const [readCursor, setReadCursor] = useState(
-        Number(readStored(readKey) || 0),
-    );
+    const [readState, setReadState] = useState({
+        version: 0,
+        through: 0,
+        issues: {},
+    });
+    const [readError, setReadError] = useState(false);
     const [connected, setConnected] = useState(false);
     const [expired, setExpired] = useState(false);
     const [toast, setToast] = useState(null);
@@ -184,10 +186,39 @@ function NotificationCenter({ config }) {
         "Notification" in window ? Notification.permission : "unsupported",
     );
     const [permissionError, setPermissionError] = useState("");
-    const [open, setOpen] = useState(false);
     const cursorRef = useRef(null);
-    const grouped = groupEvents(events);
-    const unread = grouped.filter((event) => event.id > readCursor).length;
+    const grouped = groupEvents(events, readState);
+    const unread = grouped.filter((event) => event.unread).length;
+
+    function applyReadState(incoming) {
+        setReadState((current) =>
+            incoming?.version > current.version ? incoming : current,
+        );
+    }
+
+    async function markRead(input) {
+        setReadError(false);
+        try {
+            const response = await fetch(config.readNotifications, {
+                method: "POST",
+                credentials: "same-origin",
+                keepalive: true,
+                headers: {
+                    Accept: "application/json",
+                    "Content-Type": "application/json",
+                    "X-CSRF-TOKEN": document.querySelector('meta[name="csrf-token"]')
+                        .content,
+                },
+                body: JSON.stringify(input),
+            });
+            if (!response.ok) {
+                throw new Error("Could not mark notifications as read");
+            }
+            applyReadState((await response.json()).read_state);
+        } catch {
+            setReadError(true);
+        }
+    }
 
     useEffect(() => {
         let stopped = false;
@@ -216,12 +247,9 @@ function NotificationCenter({ config }) {
                 const data = await response.json();
                 if (stopped) return;
                 const initial = cursorRef.current === null;
+                applyReadState(data.read_state);
                 setEvents((previous) => mergeEvents(previous, data.events));
                 setConnected(true);
-                if (initial && readStored(readKey) === null) {
-                    storeValue(readKey, data.cursor);
-                    setReadCursor(data.cursor);
-                }
                 if (!initial && data.events.length) {
                     const groups = groupEvents(data.events);
                     const latest = groups[0];
@@ -240,6 +268,7 @@ function NotificationCenter({ config }) {
                                   notificationTitle(latest)
                                 : issueCount + " issues have new activity",
                         url: latest.url,
+                        alertId: latest.maxAlertId,
                     });
                     const delivered = Number(readStored(deliveredKey) || 0);
                     if (
@@ -264,6 +293,7 @@ function NotificationCenter({ config }) {
                                 },
                             );
                             notification.onclick = () => {
+                                markRead({ alert_id: latest.maxAlertId });
                                 window.focus();
                                 window.location.assign(latest.url);
                                 notification.close();
@@ -284,29 +314,18 @@ function NotificationCenter({ config }) {
             }
         }
         poll();
-        const sync = (event) => {
-            if (event.key === readKey)
-                setReadCursor(Number(event.newValue || 0));
-        };
-        window.addEventListener("storage", sync);
         return () => {
             stopped = true;
             controller.abort();
             clearTimeout(timer);
-            window.removeEventListener("storage", sync);
         };
-    }, [config.feed, config.pollSeconds, readKey, deliveredKey]);
+    }, [config.feed, config.pollSeconds, config.readNotifications, deliveredKey]);
 
     useEffect(() => {
         if (!toast) return;
         const timer = setTimeout(() => setToast(null), 7000);
         return () => clearTimeout(timer);
     }, [toast]);
-    const markRead = () => {
-        const cursor = cursorRef.current ?? 0;
-        storeValue(readKey, cursor);
-        setReadCursor(cursor);
-    };
     async function enableBrowser() {
         setPermissionError("");
         if (!window.isSecureContext) {
@@ -340,13 +359,7 @@ function NotificationCenter({ config }) {
                       ? "Live"
                       : "Reconnecting"}
             </span>
-            <Popover
-                open={open}
-                onOpenChange={(value) => {
-                    setOpen(value);
-                    if (value) markRead();
-                }}
-            >
+            <Popover>
                 <PopoverTrigger asChild>
                     <Button
                         variant="outline"
@@ -377,8 +390,11 @@ function NotificationCenter({ config }) {
                         <Button
                             variant="ghost"
                             size="icon"
-                            onClick={markRead}
-                            aria-label="Mark notifications as read"
+                            onClick={() =>
+                                markRead({ through: cursorRef.current ?? 0 })
+                            }
+                            aria-label="Mark all notifications as read"
+                            title="Mark all notifications as read"
                         >
                             <Check />
                         </Button>
@@ -425,6 +441,11 @@ function NotificationCenter({ config }) {
                             Your session expired. Reload and sign in again.
                         </p>
                     )}
+                    {readError && !expired && (
+                        <p role="alert" className="notification-empty">
+                            Could not mark notifications as read. Try again.
+                        </p>
+                    )}
                     <div className="notification-list">
                         {grouped.length ? (
                             grouped.map((event) => (
@@ -432,7 +453,12 @@ function NotificationCenter({ config }) {
                                     key={event.issue_id}
                                     href={event.url}
                                     className="notification-item"
-                                    onClick={markRead}
+                                    data-unread={event.unread ? "" : undefined}
+                                    onClick={() => {
+                                        if (event.unread) {
+                                            markRead({ alert_id: event.maxAlertId });
+                                        }
+                                    }}
                                 >
                                     <span
                                         className={
@@ -444,6 +470,9 @@ function NotificationCenter({ config }) {
                                     />
                                     <div>
                                         <strong>{event.application}</strong>
+                                        {event.unread && (
+                                            <span className="notification-unread">Unread</span>
+                                        )}
                                         <p>{notificationTitle(event)}</p>
                                         <small>
                                             {timeLabel(event.received_at, config.timezone)}
@@ -472,7 +501,12 @@ function NotificationCenter({ config }) {
                         <CircleAlert size={18} />
                         <div>
                             <strong>{toast.title}</strong>
-                            <a href={toast.url}>{toast.text}</a>
+                            <a
+                                href={toast.url}
+                                onClick={() => markRead({ alert_id: toast.alertId })}
+                            >
+                                {toast.text}
+                            </a>
                         </div>
                         <Button
                             size="icon"

@@ -11,14 +11,26 @@ test("backfilled status records do not hide more recent activity", () => {
     const events = [
         { id: 99, issue_id: "a", received_at: "2026-10-26T00:00:00Z" },
         { id: 1, issue_id: "b", received_at: "2026-10-27T00:00:00Z" },
+        { id: 2, issue_id: "a", received_at: "2026-10-27T01:00:00Z" },
     ];
     assert.deepEqual(
         mergeEvents([], events).map((event) => event.id),
-        [1, 99],
+        [2, 1, 99],
     );
     assert.deepEqual(
-        groupEvents(events).map((event) => event.id),
-        [1, 99],
+        groupEvents(events).map((event) => [event.id, event.maxAlertId]),
+        [
+            [2, 99],
+            [1, 1],
+        ],
+    );
+    assert.deepEqual(
+        groupEvents(events, { through: 2, issues: {} }).map((event) => event.unread),
+        [true, false],
+    );
+    assert.deepEqual(
+        groupEvents(events, { through: 0, issues: { a: 99 } }).map((event) => event.unread),
+        [false, true],
     );
 });
 

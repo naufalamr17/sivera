@@ -35,3 +35,14 @@ it('preserves digest and legacy delivery history when realtime email fields are 
         ->and($digest->fresh()->digest_date)->toBe('2026-10-27')
         ->and($legacy->fresh()->issue_id)->toBe($legacy->issue_id);
 });
+
+it('adds notification read state without changing existing users', function () {
+    $migration = require database_path('migrations/2026_12_07_044606_add_notification_read_state_to_users_table.php');
+    $migration->down();
+    $user = User::factory()->create();
+
+    $migration->up();
+
+    expect($user->fresh()->email)->toBe($user->email)
+        ->and($user->fresh()->notification_read_state)->toBeNull();
+});

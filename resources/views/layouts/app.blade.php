@@ -34,6 +34,7 @@ $workspace = [
     'logout' => route('logout'),
     'dashboard' => route('dashboard'),
     'feed' => route('notifications.feed'),
+    'readNotifications' => route('notifications.read'),
     'pollSeconds' => config('sivera.poll_seconds'),
     'timezone' => config('sivera.timezone'),
     'icon' => asset('sivera-icon.svg').'?v=3',

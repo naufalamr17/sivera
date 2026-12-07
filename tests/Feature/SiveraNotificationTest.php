@@ -134,6 +134,7 @@ it('keeps severity and status changes independent of email delivery', function (
 
 it('pages live activity without losing events during a burst and protects the endpoint', function () {
     $this->getJson(route('notifications.feed'))->assertUnauthorized();
+    $this->postJson(route('notifications.read'), ['through' => 0])->assertUnauthorized();
     $user = User::factory()->create();
     $issue = Issue::factory()->create(['message' => '<script>alert(1)</script>']);
     foreach (EventReceipt::factory()->for($issue)->count(55)->create() as $receipt) {
@@ -148,4 +149,50 @@ it('pages live activity without losing events during a burst and protects the en
     $this->getJson(route('notifications.feed', ['after' => -1]))->assertUnprocessable();
     $user->update(['is_active' => false]);
     $this->getJson(route('notifications.feed'))->assertForbidden();
+    $this->actingAs($user)->postJson(route('notifications.read'), ['through' => 0])->assertForbidden();
+});
+
+it('persists notification reads for the signed-in user across sessions', function () {
+    $reader = User::factory()->create();
+    $otherUser = User::factory()->create();
+    $issue = Issue::factory()->create();
+    $first = IssueAlert::factory()->for($issue)->create();
+    $second = IssueAlert::factory()->create();
+    $issuePath = 'read_state.issues.'.$issue->uuid;
+
+    $this->actingAs($reader)->getJson(route('notifications.feed'))->assertOk()
+        ->assertJsonPath('read_state.through', 0)->assertJsonMissingPath($issuePath);
+    $this->postJson(route('notifications.read'), ['alert_id' => $first->id, 'user_id' => $otherUser->id])
+        ->assertOk()->assertJsonPath($issuePath, $first->id)->assertJsonPath('read_state.through', 0);
+
+    $this->actingAs($otherUser)->getJson(route('notifications.feed'))->assertOk()
+        ->assertJsonPath('read_state.through', 0)->assertJsonMissingPath($issuePath);
+    $this->actingAs($reader->fresh())->getJson(route('notifications.feed'))->assertOk()
+        ->assertJsonPath($issuePath, $first->id);
+
+    $newAlert = IssueAlert::factory()->for($issue)->create();
+    $this->getJson(route('notifications.feed', ['after' => $second->id]))->assertOk()
+        ->assertJsonPath('events.0.id', $newAlert->id)->assertJsonPath($issuePath, $first->id);
+
+    $this->postJson(route('notifications.read'), ['through' => $second->id])->assertOk()
+        ->assertJsonPath('read_state.through', $second->id)->assertJsonMissingPath($issuePath)
+        ->assertJsonPath('read_state.version', 2);
+    $this->postJson(route('notifications.read'), ['alert_id' => $newAlert->id])->assertOk()
+        ->assertJsonPath($issuePath, $newAlert->id)->assertJsonPath('read_state.version', 3);
+    $this->postJson(route('notifications.read'), ['through' => $first->id])->assertOk()
+        ->assertJsonPath('read_state.through', $second->id)->assertJsonPath($issuePath, $newAlert->id)
+        ->assertJsonPath('read_state.version', 3);
+    $this->actingAs($otherUser->fresh())->getJson(route('notifications.feed'))->assertOk()
+        ->assertJsonPath('read_state.through', 0)->assertJsonMissingPath($issuePath);
+});
+
+it('validates read requests and bounds the cursor to existing activity', function () {
+    $alert = IssueAlert::factory()->create();
+    $this->actingAs(User::factory()->create());
+
+    $this->postJson(route('notifications.read'))->assertUnprocessable();
+    $this->postJson(route('notifications.read'), ['alert_id' => $alert->id, 'through' => $alert->id])->assertUnprocessable();
+    $this->postJson(route('notifications.read'), ['alert_id' => $alert->id + 1])->assertNotFound();
+    $this->postJson(route('notifications.read'), ['through' => $alert->id + 100])->assertOk()
+        ->assertJsonPath('read_state.through', $alert->id);
 });

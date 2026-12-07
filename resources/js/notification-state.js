@@ -11,14 +11,27 @@ export function mergeEvents(previous, incoming) {
     return [...byId.values()].sort(newestFirst).slice(0, 100);
 }
 
-export function groupEvents(events) {
+export function groupEvents(events, readState = { through: 0, issues: {} }) {
     const groups = new Map();
     for (const event of [...events].sort(newestFirst)) {
         const group = groups.get(event.issue_id);
-        if (group) group.count++;
-        else groups.set(event.issue_id, { ...event, count: 1 });
+        if (group) {
+            group.count++;
+            group.maxAlertId = Math.max(group.maxAlertId, event.id);
+        } else {
+            groups.set(event.issue_id, {
+                ...event,
+                count: 1,
+                maxAlertId: event.id,
+            });
+        }
     }
-    return [...groups.values()].slice(0, 20);
+    return [...groups.values()].slice(0, 20).map((group) => ({
+        ...group,
+        unread:
+            group.maxAlertId >
+            Math.max(readState.through, readState.issues[group.issue_id] ?? 0),
+    }));
 }
 
 export function notificationHeading(event) {

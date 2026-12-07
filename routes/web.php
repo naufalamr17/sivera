@@ -27,6 +27,7 @@ Route::middleware(['auth', 'auth.session', EnsureActiveUser::class])->group(func
     Route::put('/account/password', [AuthController::class, 'updatePassword'])->middleware('throttle:5,1')->name('password.update');
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
     Route::get('/notifications/feed', NotificationFeedController::class)->name('notifications.feed');
+    Route::post('/notifications/read', [NotificationFeedController::class, 'markRead'])->name('notifications.read');
     Route::get('/dashboard/live-summary', [DashboardController::class, 'liveSummary'])->name('dashboard.live-summary');
     Route::get('/applications', [ApplicationController::class, 'index'])->name('applications.index');
     Route::get('/applications/create', [ApplicationController::class, 'create'])->middleware('can:admin')->name('applications.create');
